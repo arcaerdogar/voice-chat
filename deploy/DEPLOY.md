@@ -93,16 +93,30 @@ istek atar. Sunucunun dışarıya HTTPS çıkışı kapalıysa müzik yine çal�
 Müzik botu Docker imajındaki yt-dlp ile çalışır; ek ayar gerekmez. YouTube bazen sunucu IP'lerine
 "bot olmadığını doğrula" engeli koyar. Olursa sohbette **"YouTube sunucuyu bot sandı"** yazar. Çözüm:
 
-1. Chrome'a **"Get cookies.txt LOCALLY"** eklentisini kurun. (Ana hesabınız yerine ayrı, boş bir Google hesabı önerilir.)
-2. youtube.com'a o hesapla girin, eklentiyle **youtube.com** çerezlerini dışa aktarın (Netscape formatı).
-3. Dosyayı sunucuya kopyalayın:
+**Ayrı, boş bir Google hesabı açın; ana hesabınızı kullanmayın.** yt-dlp ile kullanılan hesap geçici ya da kalıcı
+olarak yasaklanabilir. Çerez dosyası o hesaba giriş yetkisi verir: kimseyle paylaşmayın, depoya koymayın.
+
+1. Chrome'a **"Get cookies.txt LOCALLY"** eklentisini kurun ve eklenti ayarlarından **gizli modda çalışmasına izin verin**.
+2. Yeni bir **gizli pencere** açın (başka gizli sekme olmasın) ve o hesapla youtube.com'a girin.
+3. **Aynı sekmede** `https://www.youtube.com/robots.txt` adresine gidin.
+4. Eklentiyle **youtube.com** çerezlerini dışa aktarın (Netscape biçimi), `youtube-cookies.txt` adını verin.
+5. **Gizli pencereyi hemen kapatın** ve o oturumu bir daha açmayın. YouTube açık sekmelerde çerezleri sık sık yeniler;
+   normal pencereden alınan ya da açık bırakılan çerez kısa sürede geçersiz olur.
+6. Dosyayı sunucuya gönderin (kendi bilgisayarınızdan, `KULLANICI` yerine sunucudaki kullanıcı adınız):
+```bash
+scp youtube-cookies.txt KULLANICI@212.64.215.98:/tmp/
+```
+7. Sunucuda yerine koyun (sadece uygulama okuyabilsin; konteynerdeki kullanıcının numarası 1000):
 ```bash
 sudo mkdir -p /opt/voice-chat/data
-sudo cp youtube-cookies.txt /opt/voice-chat/data/youtube-cookies.txt
-sudo chmod 644 /opt/voice-chat/data/youtube-cookies.txt
-cd /opt/voice-chat && sudo docker compose up -d --force-recreate riftvoice
+sudo install -m 600 -o 1000 -g 1000 /tmp/youtube-cookies.txt /opt/voice-chat/data/youtube-cookies.txt
+rm /tmp/youtube-cookies.txt
 ```
-`sudo docker logs riftvoice` çıktısında "çerez dosyası kullanılıyor" görünmeli. Çerezler zamanla geçersizleşirse aynı adımlarla yenileyin.
+
+Yeniden başlatmak gerekmez; dosya bir sonraki şarkıda kendiliğinden okunur. `sudo docker logs riftvoice` çıktısında
+"çerez dosyası kullanılıyor" görünmeli. Sohbette "YouTube çerezi geçersiz olmuş olabilir" yazarsa aynı adımlarla yenileyin.
+
+Çerezle de aynı hata sürerse YouTube sunucunun IP'sini tamamen engellemiş demektir; çerez bunu her zaman aşamaz.
 
 Müzik akışını tamamen kapatmak (resmi gömülü YouTube oynatıcısına dönmek) için `.env`'e `MUSIC_STREAM=off` ekleyin.
 

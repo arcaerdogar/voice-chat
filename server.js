@@ -397,7 +397,16 @@ function createServer(options = {}) {
     }
     const ac = new AbortController();
     res.on('close', () => ac.abort());
-    const upstream = (entry) => fetch(entry.url, { headers: req.headers.range ? { Range: req.headers.range } : {}, signal: ac.signal });
+    // YouTube yeni bir adresi ilk birkaç saniye 403 ile kapalı tutar: yeni adres istemek yerine aynısını bekle
+    const upstream = async (entry) => {
+      const until = Math.min((entry.readyAt || 0) + 2000, Date.now() + 15000);
+      for (;;) {
+        const r = await fetch(entry.url, { headers: req.headers.range ? { Range: req.headers.range } : {}, signal: ac.signal });
+        if (r.status !== 403 || Date.now() >= until) return r;
+        if (r.body) r.body.cancel().catch(() => {});
+        await new Promise((ok) => setTimeout(ok, 700));
+      }
+    };
     let entry = await ytdlp.audioUrl(id);
     let up = await upstream(entry);
     if ([403, 404, 410].includes(up.status)) {

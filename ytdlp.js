@@ -10,21 +10,75 @@
 // Arkadaşlar arası özel kullanım içindir; akış sadece odadaki kişilere açıktır.
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { execFile } = require('child_process');
+
+// Sadece ses; doğrudan indirilebilen (https) biçimler. HLS listesi tarayıcıya ses diye aktarılamaz.
+// Ayrı ses biçimi hiç yoksa son çare: sesli videonun kendisi (tarayıcı sadece sesini çalar).
+const AUDIO_FORMAT = 'bestaudio[ext=webm][protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/best[protocol=https]';
 
 function createYtDlp(opts = {}) {
   const bin = opts.bin || 'yt-dlp';
   const log = opts.log || (() => {});
+  const exec = opts.execFile || execFile; // testler için
   const base = ['--no-warnings', '--no-playlist', '--js-runtimes', 'node'];
-  // YouTube sunucuyu bot sanarsa tarayıcıdan alınan çerez dosyası kullanılır (dosya yoksa yok sayılır)
-  if (opts.cookies && fs.existsSync(opts.cookies)) {
-    base.push('--cookies', opts.cookies);
-    log('yt-dlp çerez dosyası kullanılıyor:', opts.cookies);
+
+  // ---- Çerezler: YouTube sunucuyu bot sanarsa tarayıcıdan alınan çerez dosyası kullanılır (yoksa yok sayılır).
+  // yt-dlp kapanırken çerez dosyasını yeniden yazar; kaynak dosya ise Docker'da salt okunurdur ve yazılamazsa
+  // yt-dlp hata ile çıkar. Bu yüzden özel bir klasörde çalışma kopyası tutulur. Aynı anda birden çok yt-dlp
+  // çalışabildiği için her çalıştırma kendi kopyasını alır; başarılı olursa yenilenen çerezler geri konur.
+  let cookieDir = null;
+  let cookieStamp = null; // çalışma kopyasının alındığı kaynak dosya sürümü
+  let runNo = 0;
+
+  /** Çalışma kopyasını hazırla (kaynak değiştiyse yenile); çerez yoksa null */
+  function cookieJar() {
+    if (!opts.cookies) return null;
+    let st;
+    try {
+      st = fs.statSync(opts.cookies);
+    } catch {
+      cookieStamp = null;
+      return null;
+    }
+    try {
+      if (!cookieDir) cookieDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yanki-cookies-'));
+      const jar = path.join(cookieDir, 'cookies.txt');
+      const stamp = st.mtimeMs + ':' + st.size;
+      if (stamp !== cookieStamp || !fs.existsSync(jar)) {
+        fs.writeFileSync(jar, fs.readFileSync(opts.cookies), { mode: 0o600 });
+        cookieStamp = stamp;
+        log('yt-dlp çerez dosyası kullanılıyor:', opts.cookies);
+      }
+      return jar;
+    } catch (err) {
+      log('yt-dlp çerez dosyası okunamadı:', err.message);
+      return null;
+    }
   }
 
   function run(args, timeoutMs = 30000) {
+    const jar = cookieJar();
+    const stamp = cookieStamp;
+    let mine = null;
+    if (jar) {
+      mine = path.join(cookieDir, `run-${++runNo}.txt`);
+      fs.copyFileSync(jar, mine);
+    }
+    const doneCookies = (ok) => {
+      if (!mine) return;
+      try {
+        // Bu arada yeni bir çerez dosyası konduysa eskisiyle üzerine yazma
+        if (ok && stamp === cookieStamp) fs.renameSync(mine, jar);
+        else fs.rmSync(mine, { force: true });
+      } catch (err) {
+        log('yt-dlp çerezleri güncellenemedi:', err.message);
+      }
+    };
     return new Promise((resolve, reject) => {
-      execFile(bin, [...base, ...args], { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+      exec(bin, [...base, ...(mine ? ['--cookies', mine] : []), ...args], { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+        doneCookies(!err);
         if (err) {
           const msg = String(stderr || err.message || '').trim().split('\n').pop();
           return reject(Object.assign(new Error(msg || 'yt-dlp hatası'), { stderr: String(stderr || '') }));
@@ -37,8 +91,14 @@ function createYtDlp(opts = {}) {
   /** yt-dlp hata metnini kullanıcıya anlaşılır hale getir */
   function explain(err) {
     const s = (err && (err.stderr || err.message)) || '';
-    if (/confirm you.?re not a bot|Sign in to confirm/i.test(s)) return "YouTube sunucuyu bot sandı; sunucuya YouTube çerezi eklenmeli (bkz. DEPLOY.md)";
-    if (/age|inappropriate|Sign in to confirm your age/i.test(s)) return 'yaş sınırlı video (sunucuya YouTube çerezi eklenirse çalışır)';
+    const hasCookies = !!opts.cookies && fs.existsSync(opts.cookies);
+    // Yaş sınırı mesajı da "Sign in to confirm" diye başlar; önce o ayrılır
+    if (/confirm your age|age.?restricted|inappropriate for some users/i.test(s))
+      return hasCookies ? 'yaş sınırlı video (çerezin alındığı hesap bu videoyu açamıyor)' : 'yaş sınırlı video (sunucuya YouTube çerezi eklenirse çalışabilir)';
+    if (/confirm you.{0,3}re not a bot|Sign in to confirm/i.test(s))
+      return hasCookies
+        ? 'YouTube sunucuyu bot sandı; sunucudaki YouTube çerezi geçersiz olmuş olabilir, yenilenmeli (bkz. DEPLOY.md)'
+        : 'YouTube sunucuyu bot sandı; sunucuya YouTube çerezi eklenmeli (bkz. DEPLOY.md)';
     if (/Private video/i.test(s)) return 'gizli video';
     if (/unavailable|removed|does not exist|not available/i.test(s)) return 'video kaldırılmış ya da bu bölgede yok';
     if (/timed out|ETIMEDOUT|killed/i.test(s)) return "YouTube'a ulaşılamadı (zaman aşımı)";
@@ -64,14 +124,16 @@ function createYtDlp(opts = {}) {
 
   /**
    * Link ya da şarkı adı → { id, title, author, duration }
+   * Ses adresi de aynı istekten alınıp saklanır; YouTube'a şarkı başına tek sorgu gider.
    * @param {string} target  YouTube video kimliği ya da arama metni
    */
   async function info(target, isId) {
     const arg = isId ? 'https://www.youtube.com/watch?v=' + target : 'ytsearch1:' + target;
-    const out = await run(['-j', '--skip-download', arg], 40000);
+    const out = await run(['-f', AUDIO_FORMAT, '-j', '--skip-download', arg], 40000);
     const line = out.trim().split('\n').filter(Boolean)[0];
     if (!line) throw new Error('sonuç yok');
     const j = JSON.parse(line);
+    if (!j.is_live) remember(j.id, j.ext, j.url, j.available_at);
     return {
       id: j.id,
       title: String(j.title || j.id).slice(0, 120),
@@ -81,9 +143,20 @@ function createYtDlp(opts = {}) {
     };
   }
 
-  // Ses adresleri: kimlik → { url, mime, expires }. Adresler ~6 saat geçerli ve sunucunun IP'sine bağlı.
+  // Ses adresleri: kimlik → { url, mime, expires, readyAt }. Adresler ~6 saat geçerli ve sunucunun IP'sine bağlı.
+  // readyAt: YouTube yeni alınan adresi birkaç saniye açmaz (403 döner); o ana kadar aynı adres tekrar denenir.
   const urls = new Map();
   const pending = new Map();
+
+  /** Ses adresini sakla; geçerli bir YouTube ses adresi değilse null */
+  function remember(id, ext, url, availableAt) {
+    if (!url || !/^https:\/\/[^/]+\.googlevideo\.com\//.test(url)) return null;
+    const exp = Number(new URL(url).searchParams.get('expire')) * 1000 || Date.now() + 3 * 3600 * 1000;
+    const entry = { url, mime: ext === 'm4a' || ext === 'mp4' ? 'audio/mp4' : 'audio/webm', expires: exp, readyAt: Number(availableAt) * 1000 || 0 };
+    urls.set(id, entry);
+    if (urls.size > 300) urls.delete(urls.keys().next().value);
+    return entry;
+  }
 
   async function audioUrl(id, { fresh = false } = {}) {
     const hit = urls.get(id);
@@ -91,15 +164,12 @@ function createYtDlp(opts = {}) {
     if (pending.has(id)) return pending.get(id);
     const p = (async () => {
       const out = await run(
-        ['-f', 'bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio', '--print', '%(ext)s', '--print', 'urls', 'https://www.youtube.com/watch?v=' + id],
+        ['-f', AUDIO_FORMAT, '--print', '%(ext)s', '--print', 'urls', '--print', '%(available_at)s', 'https://www.youtube.com/watch?v=' + id],
         40000
       );
-      const [ext, url] = out.trim().split('\n').map((s) => s.trim());
-      if (!url || !/^https:\/\/[^/]+\.googlevideo\.com\//.test(url)) throw new Error('ses adresi alınamadı');
-      const exp = Number(new URL(url).searchParams.get('expire')) * 1000 || Date.now() + 3 * 3600 * 1000;
-      const entry = { url, mime: ext === 'm4a' || ext === 'mp4' ? 'audio/mp4' : 'audio/webm', expires: exp };
-      urls.set(id, entry);
-      if (urls.size > 300) urls.delete(urls.keys().next().value);
+      const [ext, url, availableAt] = out.trim().split('\n').map((s) => s.trim());
+      const entry = remember(id, ext, url, availableAt);
+      if (!entry) throw new Error('ses adresi alınamadı');
       return entry;
     })().finally(() => pending.delete(id));
     pending.set(id, p);
