@@ -3793,7 +3793,7 @@ registerProcessor('yanki-pitch', YankiPitch);`;
   /** Kaynak işareti: SoundCloud sadece ses, YouTube video + ses (daha çok internet) */
   function sourceLabel(item, short) {
     if (sourceOf(item) === 'sc') return 'SoundCloud';
-    if (S.music.stream) return short ? 'YouTube' : 'YouTube · sadece ses';
+    if (S.music.stream && !item.embed) return short ? 'YouTube' : 'YouTube · sadece ses';
     return 'YouTube';
   }
 
@@ -4032,7 +4032,7 @@ registerProcessor('yanki-pitch', YankiPitch);`;
   // ---------------------------------------------------------------------
   const sourceOf = (item) => (item && item.source === 'sc' ? 'sc' : 'yt');
   /** Hangi oynatıcı: SoundCloud widget'ı, sunucu ses akışı (yt-dlp) ya da gömülü YouTube */
-  const playerKindFor = (item) => (sourceOf(item) === 'sc' ? 'sc' : S.music.stream ? 'stream' : 'yt');
+  const playerKindFor = (item) => (sourceOf(item) === 'sc' ? 'sc' : S.music.stream && !item.embed ? 'stream' : 'yt');
 
   /**
    * Sunucu ses akışı oynatıcısı (sadece ses). YouTube şarkıları sunucudan /music/audio ile gelir:

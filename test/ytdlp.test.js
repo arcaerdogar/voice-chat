@@ -20,13 +20,17 @@ function fake(behave = {}) {
     setTimeout(() => {
       // Gerçek yt-dlp gibi: çıkarken çerez dosyasını yeniden yaz
       if (jar) fs.writeFileSync(jar, behave.rotated || fs.readFileSync(jar, 'utf8'));
-      if (behave.error) return cb(new Error('çıkış 1'), '', behave.error);
+      const error = typeof behave.error === 'function' ? behave.error(jar, calls.length) : behave.error;
+      if (error) return cb(new Error('çıkış 1'), '', error);
       if (args.includes('-j')) return cb(null, JSON.stringify({ id: ID, title: 'Me at the zoo', channel: 'jawed', duration: 19, ext: 'webm', url: behave.url || URL_OK, available_at: 1000 }), '');
       cb(null, 'webm\n' + URL_OK + '\nNA\n', '');
     }, 20);
   };
   return { calls, execFile };
 }
+
+const BOT = 'ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies-from-browser';
+const needsLogin = (jar) => (jar ? null : BOT); // çerezsiz istek engellenir
 
 function cookieFile(t, text) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yanki-test-'));
@@ -63,38 +67,41 @@ test('YouTube dışı bir adres ses diye saklanmaz', async () => {
 test('salt okunur çerez: kopyası kullanılır, kaynağa dokunulmaz, yenilenen çerez hatırlanır', async (t) => {
   const file = cookieFile(t, 'ilk');
   fs.chmodSync(file, 0o444);
-  const f = fake({ rotated: 'yenilendi' });
+  const f = fake({ rotated: 'yenilendi', error: needsLogin });
   const y = createYtDlp({ execFile: f.execFile, cookies: file });
   await y.info(ID, true);
   await y.info(ID, true);
-  assert.notEqual(f.calls[0].jar, file);
-  assert.equal(f.calls[0].content, 'ilk');
-  assert.equal(f.calls[1].content, 'yenilendi');
+  assert.equal(f.calls[0].jar, null, 'önce çerezsiz denenir');
+  assert.notEqual(f.calls[1].jar, file);
+  assert.equal(f.calls[1].content, 'ilk');
+  assert.equal(f.calls[2].content, 'yenilendi', 'engelden sonra doğrudan çerezle başlanır');
+  assert.equal(f.calls.length, 3);
   assert.equal(fs.readFileSync(file, 'utf8'), 'ilk');
 });
 
 test('eşzamanlı çalıştırmalar ayrı dosya kullanır, arkada kopya kalmaz', async (t) => {
-  const f = fake();
+  const f = fake({ error: needsLogin });
   const y = createYtDlp({ execFile: f.execFile, cookies: cookieFile(t, 'x') });
   await Promise.all([1, 2, 3, 4].map(() => y.info(ID, true)));
-  assert.equal(new Set(f.calls.map((c) => c.jar)).size, 4);
-  assert.deepEqual(fs.readdirSync(path.dirname(f.calls[0].jar)), ['cookies.txt']);
+  const jars = f.calls.map((c) => c.jar).filter(Boolean);
+  assert.equal(new Set(jars).size, 4);
+  assert.deepEqual(fs.readdirSync(path.dirname(jars[0])), ['cookies.txt']);
 });
 
 test('başarısız çalıştırmanın çerezleri saklanmaz', async (t) => {
-  const f = fake({ rotated: 'bozuk', error: 'ERROR: x' });
+  const f = fake({ rotated: 'bozuk', error: BOT });
   const y = createYtDlp({ execFile: f.execFile, cookies: cookieFile(t, 'iyi') });
   await assert.rejects(y.info(ID, true));
   await assert.rejects(y.info(ID, true));
-  assert.equal(f.calls[1].content, 'iyi');
+  assert.deepEqual(f.calls.map((c) => c.content), [null, 'iyi', null, 'iyi']);
 });
 
 test('çerez sonradan eklenince ya da değişince yeniden başlatmadan kullanılır', async (t) => {
   const file = cookieFile(t, 'eski');
-  const f = fake();
-  const yok = createYtDlp({ execFile: f.execFile, cookies: file + '.yok' });
-  await yok.info(ID, true);
-  assert.equal(f.calls[0].jar, null);
+  const f = fake({ error: needsLogin });
+  const yok = createYtDlp({ execFile: f.execFile, cookies: file + '.yok', retryDelayMs: 1 });
+  await assert.rejects(yok.info(ID, true));
+  assert.ok(f.calls.every((c) => !c.jar));
   const y = createYtDlp({ execFile: f.execFile, cookies: file });
   await y.info(ID, true);
   const slow = y.info(ID, true); // sürerken dosya değişir: eskisi yenisinin üzerine yazmamalı
@@ -103,6 +110,29 @@ test('çerez sonradan eklenince ya da değişince yeniden başlatmadan kullanıl
   await slow;
   await y.info(ID, true);
   assert.equal(f.calls.at(-1).content, 'yeni çerez');
+});
+
+test('çerez, YouTube giriş istemedikçe kullanılmaz', async (t) => {
+  const f = fake();
+  const y = createYtDlp({ execFile: f.execFile, cookies: cookieFile(t, 'x') });
+  await y.info(ID, true);
+  await y.search('x').catch(() => {});
+  assert.ok(f.calls.every((c) => !c.jar));
+});
+
+test('geçici bot hatası: çerez yoksa bir kez daha denenir; başka hatalar tekrarlanmaz', async () => {
+  const f = fake({ error: (jar, n) => (n === 1 ? BOT : null) });
+  assert.equal((await createYtDlp({ execFile: f.execFile, retryDelayMs: 1 }).info(ID, true)).id, ID);
+  assert.equal(f.calls.length, 2);
+  const g = fake({ error: 'ERROR: [youtube] x: Private video' });
+  await assert.rejects(createYtDlp({ execFile: g.execFile, retryDelayMs: 1 }).info(ID, true));
+  assert.equal(g.calls.length, 1);
+});
+
+test('videonun kendi sorunu ile sunucu engeli ayrılır', () => {
+  const y = createYtDlp({});
+  for (const s of ['Private video', 'Video unavailable', 'Sign in to confirm your age']) assert.equal(y.videoFault({ stderr: s }), true, s);
+  for (const s of [BOT, "Video unavailable. This content isn't available, try again later.", 'Requested format is not available', 'HTTP Error 429']) assert.equal(y.videoFault({ stderr: s }), false, s);
 });
 
 test('hata metinleri: bot engeli ve yaş sınırı ayrılır, çerez durumuna göre yönlendirir', (t) => {

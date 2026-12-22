@@ -58,8 +58,8 @@ function createYtDlp(opts = {}) {
     }
   }
 
-  function run(args, timeoutMs = 30000) {
-    const jar = cookieJar();
+  function run(args, timeoutMs = 30000, withCookies = false) {
+    const jar = withCookies ? cookieJar() : null;
     const stamp = cookieStamp;
     let mine = null;
     if (jar) {
@@ -88,19 +88,51 @@ function createYtDlp(opts = {}) {
     });
   }
 
+  const errText = (err) => String((err && (err.stderr || err.message)) || '');
+  // Yaş sınırı mesajı da "Sign in to confirm" diye başlar; önce o ayrılır
+  const isAge = (err) => /confirm your age|age.?restricted|inappropriate for some users/i.test(errText(err));
+  const isBot = (err) => !isAge(err) && /confirm you.{0,3}re not a bot|Sign in to confirm/i.test(errText(err));
+  // "try again later" istek sınırıdır, video duruyor
+  const isGone = (err) => !/try again later/i.test(errText(err)) && /Private video|unavailable|removed|does not exist|(?<!format is )not available/i.test(errText(err));
+  /** Sorun videonun kendisinde mi (gizli, silinmiş, yaş sınırlı)? Değilse resmi oynatıcıda çalışabilir. */
+  const videoFault = (err) => isAge(err) || isGone(err);
+
+  // YouTube giriş isterse çereze geçilir; sonra bir süre doğrudan çerezle başlanır (her şarkıda boşa istek gitmesin)
+  let cookiesFirstUntil = 0;
+
+  /**
+   * Video sorgusu. Hesap boşuna kullanılmasın diye önce çerezsiz denenir; YouTube giriş isterse bir kez de
+   * çerezle. Bot engeli bazen geçicidir: çerez yoksa kısa bir bekleyişten sonra bir kez daha denenir.
+   */
+  async function runVideo(args) {
+    const first = Date.now() < cookiesFirstUntil && !!cookieJar();
+    try {
+      return await run(args, 40000, first);
+    } catch (err) {
+      if (!isBot(err) && !isAge(err)) throw err;
+      const second = !first && !!cookieJar();
+      if (isAge(err) && !second) throw err;
+      log(`yt-dlp: YouTube giriş istedi (${first ? 'çerezle' : 'çerezsiz'}), ${second ? 'çerezle' : 'çerezsiz'} yeniden deneniyor`);
+      if (first) cookiesFirstUntil = 0;
+      if (!first && !second) await new Promise((ok) => setTimeout(ok, opts.retryDelayMs ?? 2000));
+      const out = await run(args, 40000, second);
+      if (second && isBot(err)) cookiesFirstUntil = Date.now() + 30 * 60 * 1000;
+      return out;
+    }
+  }
+
   /** yt-dlp hata metnini kullanıcıya anlaşılır hale getir */
   function explain(err) {
-    const s = (err && (err.stderr || err.message)) || '';
+    const s = errText(err);
     const hasCookies = !!opts.cookies && fs.existsSync(opts.cookies);
-    // Yaş sınırı mesajı da "Sign in to confirm" diye başlar; önce o ayrılır
-    if (/confirm your age|age.?restricted|inappropriate for some users/i.test(s))
+    if (isAge(err))
       return hasCookies ? 'yaş sınırlı video (çerezin alındığı hesap bu videoyu açamıyor)' : 'yaş sınırlı video (sunucuya YouTube çerezi eklenirse çalışabilir)';
-    if (/confirm you.{0,3}re not a bot|Sign in to confirm/i.test(s))
+    if (isBot(err))
       return hasCookies
         ? 'YouTube sunucuyu bot sandı; sunucudaki YouTube çerezi geçersiz olmuş olabilir, yenilenmeli (bkz. DEPLOY.md)'
         : 'YouTube sunucuyu bot sandı; sunucuya YouTube çerezi eklenmeli (bkz. DEPLOY.md)';
     if (/Private video/i.test(s)) return 'gizli video';
-    if (/unavailable|removed|does not exist|not available/i.test(s)) return 'video kaldırılmış ya da bu bölgede yok';
+    if (isGone(err)) return 'video kaldırılmış ya da bu bölgede yok';
     if (/timed out|ETIMEDOUT|killed/i.test(s)) return "YouTube'a ulaşılamadı (zaman aşımı)";
     return "sunucu şarkıyı YouTube'dan alamadı";
   }
@@ -129,7 +161,7 @@ function createYtDlp(opts = {}) {
    */
   async function info(target, isId) {
     const arg = isId ? 'https://www.youtube.com/watch?v=' + target : 'ytsearch1:' + target;
-    const out = await run(['-f', AUDIO_FORMAT, '-j', '--skip-download', arg], 40000);
+    const out = await runVideo(['-f', AUDIO_FORMAT, '-j', '--skip-download', arg]);
     const line = out.trim().split('\n').filter(Boolean)[0];
     if (!line) throw new Error('sonuç yok');
     const j = JSON.parse(line);
@@ -163,10 +195,7 @@ function createYtDlp(opts = {}) {
     if (!fresh && hit && hit.expires - Date.now() > 10 * 60 * 1000) return hit;
     if (pending.has(id)) return pending.get(id);
     const p = (async () => {
-      const out = await run(
-        ['-f', AUDIO_FORMAT, '--print', '%(ext)s', '--print', 'urls', '--print', '%(available_at)s', 'https://www.youtube.com/watch?v=' + id],
-        40000
-      );
+      const out = await runVideo(['-f', AUDIO_FORMAT, '--print', '%(ext)s', '--print', 'urls', '--print', '%(available_at)s', 'https://www.youtube.com/watch?v=' + id]);
       const [ext, url, availableAt] = out.trim().split('\n').map((s) => s.trim());
       const entry = remember(id, ext, url, availableAt);
       if (!entry) throw new Error('ses adresi alınamadı');
@@ -200,7 +229,7 @@ function createYtDlp(opts = {}) {
       .filter((x) => x && /^[A-Za-z0-9_-]{11}$/.test(x.id));
   }
 
-  return { available, info, audioUrl, explain, search };
+  return { available, info, audioUrl, explain, search, videoFault };
 }
 
 /**

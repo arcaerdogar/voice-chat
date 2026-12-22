@@ -309,10 +309,38 @@ function createServer(options = {}) {
     scheduleMusicEnd(roomName);
     // Çalan ve sıradaki şarkının ses adresini önceden hazırla (geçişte bekleme olmasın)
     if (streamOn) {
-      for (const it of [m.current, m.queue[0]]) {
-        if (it && it.source !== 'sc') Promise.resolve(ytdlp.audioUrl(it.id)).catch(() => {});
+      const cur = m.current;
+      for (const it of [cur, m.queue[0]]) {
+        if (it && it.source !== 'sc' && !it.embed)
+          Promise.resolve(ytdlp.audioUrl(it.id)).catch((err) => it === cur && embedCurrent(roomName, cur, err));
       }
     }
+  }
+
+  /** Hata videonun kendisinde değilse (ör. YouTube sunucuyu bot sandı) resmi gömülü oynatıcı çalabilir */
+  const embedMayWork = (err) => !(ytdlp.videoFault && ytdlp.videoFault(err));
+
+  /**
+   * Sunucu çalan şarkının sesini alamadı: şarkıyı kaldığı yerden herkesin tarayıcısında resmi YouTube
+   * oynatıcısıyla çal. Yeni çalma kimliği alır; eski oynatıcının geç gelen hata bildirimleri yok sayılır.
+   */
+  function embedCurrent(roomName, cur, err) {
+    const m = music.get(roomName);
+    if (!m || m.current !== cur || cur.embed || !embedMayWork(err)) return;
+    log('yt-dlp ses alınamadı, YouTube oynatıcısına geçiliyor:', cur.id, err.message);
+    const paused = cur.pausedAt != null && !cur.loading;
+    const pos = Math.max(0, cur.pausedAt != null ? cur.pausedAt : (Date.now() - cur.startedAt) / 1000);
+    startItem(roomName, { ...asItem(cur), embed: true, tried: cur.tried });
+    const next = m.current;
+    if (paused) {
+      clearTimeout(m.readyTimer);
+      m.readyTimer = null;
+      next.loading = false;
+      next.pausedAt = pos;
+    } else if (next.loading) next.pausedAt = pos;
+    else next.startedAt -= pos * 1000;
+    scheduleMusicEnd(roomName);
+    broadcastMusic(roomName, null);
   }
 
   /** Hazırlanan şarkıyı herkeste aynı anda başlat (kaldığı konumdan; normalde baştan) */
@@ -358,21 +386,44 @@ function createServer(options = {}) {
         return { item: { source: 'yt', id: v.id, title: v.title, author: v.author, duration: v.duration } };
       } catch (err) {
         log('yt-dlp', err.message);
-        return { error: `Şarkı alınamadı: ${ytdlp.explain(err)}.` };
+        const item = embedMayWork(err) ? await embedSong(id, input) : null;
+        return item ? { item } : { error: `Şarkı alınamadı: ${ytdlp.explain(err)}.` };
       }
     }
     return youtube.resolve(input);
   }
 
+  /**
+   * Sunucu sesi alamıyorsa şarkının resmi oynatıcıda çalınacak hali (embed). Bilgi, engellenen video
+   * sorgusu yerine oEmbed'den (link) ya da arama listesinden (şarkı adı) gelir. Bulunamazsa null.
+   */
+  async function embedSong(id, text, exclude = []) {
+    try {
+      if (id) {
+        const res = await youtube.resolve(id);
+        return res && res.item ? { ...res.item, source: 'yt', embed: true } : null;
+      }
+      const v = (await ytdlp.search(text, 5)).find((x) => !exclude.includes(x.id));
+      return v ? { ...v, source: 'yt', embed: true } : null;
+    } catch (err) {
+      log('yt-dlp arama', err.message);
+      return null;
+    }
+  }
+
   /** Çalınamayan şarkıya alternatif: akış açıksa aynı şarkının başka bir yüklemesi */
   async function alternativeSong(cur) {
     if (streamOn) {
+      const tried = [...(cur.tried || []), cur.id];
+      if (tried.length > 3) return null; // sonsuza kadar yükleme değiştirme
+      const q = (cur.source === 'sc' ? `${cur.author || ''} ${cur.title}` : cleanTitle(cur.title)).trim() + ' audio';
+      // Gömülü oynatıcıya zaten sunucu engellendiği için düşüldü: aynı engele yeniden gitme
+      if (cur.embed) return embedSong(null, q, tried);
       try {
-        const q = (cur.source === 'sc' ? `${cur.author || ''} ${cur.title}` : cleanTitle(cur.title)).trim() + ' audio';
         const v = await ytdlp.info(q, false);
-        return v && v.id !== cur.id && !v.isLive ? v : null;
-      } catch {
-        return null;
+        return v && !tried.includes(v.id) && !v.isLive ? v : null;
+      } catch (err) {
+        return embedMayWork(err) ? embedSong(null, q, tried) : null;
       }
     }
     return youtube.alternativeFor(cur);
@@ -407,14 +458,22 @@ function createServer(options = {}) {
         await new Promise((ok) => setTimeout(ok, 700));
       }
     };
-    let entry = await ytdlp.audioUrl(id);
+    // Ses alınamazsa çalan şarkı resmi oynatıcıya geçer
+    const playing = m.current && m.current.id === id ? m.current : null;
+    const audioUrl = (o) =>
+      Promise.resolve(ytdlp.audioUrl(id, o)).catch((err) => {
+        if (playing) embedCurrent(mem.room, playing, err);
+        throw err;
+      });
+    let entry = await audioUrl();
     let up = await upstream(entry);
     if ([403, 404, 410].includes(up.status)) {
       // Adresin süresi dolmuş ya da geçersiz: yenisini al
-      entry = await ytdlp.audioUrl(id, { fresh: true });
+      entry = await audioUrl({ fresh: true });
       up = await upstream(entry);
     }
     if (!up.ok) {
+      if (playing && up.status !== 416) embedCurrent(mem.room, playing, new Error('ses adresi ' + up.status));
       res.writeHead(up.status === 416 ? 416 : 502);
       res.end();
       return;
@@ -1013,6 +1072,7 @@ function createServer(options = {}) {
               const v = res.item;
               const source = v.source || 'yt';
               const item = { key: newKey(), source, id: v.id, title: v.title, author: v.author || null, by: adder.name, duration: v.duration || null, thumb: v.thumb || (source === 'yt' ? ytThumb(v.id) : null) };
+              if (v.embed) item.embed = true;
               m.queue.push(item);
               const startNow = !m.current;
               if (startNow) startItem(adder.room, m.queue.shift());
@@ -1210,7 +1270,7 @@ function createServer(options = {}) {
                   const mm = music.get(roomName);
                   if (!mm || mm.current !== cur) return; // bu arada değişti
                   if (alt) {
-                    startItem(roomName, { key: cur.itemKey, source: 'yt', id: alt.id, title: alt.title, author: alt.author, by: cur.by, duration: alt.duration, thumb: ytThumb(alt.id) });
+                    startItem(roomName, { key: cur.itemKey, source: 'yt', id: alt.id, title: alt.title, author: alt.author, by: cur.by, duration: alt.duration, thumb: ytThumb(alt.id), embed: !!alt.embed, tried: [...(cur.tried || []), cur.id] });
                     broadcastMusic(roomName, `🔄 "${cur.title}" çalınamadı (${reason}); yerine çalınabilen versiyonu: ${alt.title}`);
                   } else {
                     advance(roomName, 'failed');

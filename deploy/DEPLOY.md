@@ -91,7 +91,12 @@ istek atar. Sunucunun dışarıya HTTPS çıkışı kapalıysa müzik yine çal�
 ## Müzik: YouTube "bot değilim" engeli (gerekirse)
 
 Müzik botu Docker imajındaki yt-dlp ile çalışır; ek ayar gerekmez. YouTube bazen sunucu IP'lerine
-"bot olmadığını doğrula" engeli koyar. Olursa sohbette **"YouTube sunucuyu bot sandı"** yazar. Çözüm:
+"bot olmadığını doğrula" engeli koyar. O zaman şarkı kendiliğinden resmi YouTube oynatıcısıyla, herkesin kendi
+tarayıcısında çalar (küçük video görünür, reklam çıkabilir, gömmeye kapalı şarkılar açılmaz). Bir şey yapmanız gerekmez.
+
+Ne sıklıkla olduğunu görmek için: `sudo docker logs riftvoice 2>&1 | grep yt-dlp | tail -30`
+
+Çok sık oluyorsa isteğe bağlı olarak çerez eklenebilir. Çerez sadece YouTube giriş istediğinde kullanılır:
 
 **Ayrı, boş bir Google hesabı açın; ana hesabınızı kullanmayın.** yt-dlp ile kullanılan hesap geçici ya da kalıcı
 olarak yasaklanabilir. Çerez dosyası o hesaba giriş yetkisi verir: kimseyle paylaşmayın, depoya koymayın.
