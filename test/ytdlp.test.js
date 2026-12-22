@@ -129,10 +129,10 @@ test('geçici bot hatası: çerez yoksa bir kez daha denenir; başka hatalar tek
   assert.equal(g.calls.length, 1);
 });
 
-test('videonun kendi sorunu ile sunucu engeli ayrılır', () => {
+test('istek sınırı ve biçim hatası "video kaldırılmış" diye gösterilmez', () => {
   const y = createYtDlp({});
-  for (const s of ['Private video', 'Video unavailable', 'Sign in to confirm your age']) assert.equal(y.videoFault({ stderr: s }), true, s);
-  for (const s of [BOT, "Video unavailable. This content isn't available, try again later.", 'Requested format is not available', 'HTTP Error 429']) assert.equal(y.videoFault({ stderr: s }), false, s);
+  assert.match(y.explain({ stderr: 'Video unavailable' }), /kaldırılmış/);
+  for (const s of ["Video unavailable. This content isn't available, try again later.", 'Requested format is not available']) assert.doesNotMatch(y.explain({ stderr: s }), /kaldırılmış/, s);
 });
 
 test('hata metinleri: bot engeli ve yaş sınırı ayrılır, çerez durumuna göre yönlendirir', (t) => {

@@ -84,8 +84,7 @@ sunucu alır ve odadakilere iletir:
 - Video yok: Opus ses ~130 kbit/sn, şarkı başına ~5 MB, **saatte ~60 MB** (gömülü YouTube oynatıcısında 350–450 MB).
 - Şarkı adıyla arama API anahtarı olmadan çalışır.
 - Akış sadece odadaki kişilere ve sadece o odanın sırasındaki şarkılar için açıktır.
-- yt-dlp sunucu açılışında ve her gün kendini günceller. YouTube sunucuyu "bot" sanarsa o şarkı
-  resmi gömülü oynatıcıyla çalar; isteğe bağlı olarak çerez eklenebilir (bkz. DEPLOY.md).
+- yt-dlp sunucu açılışında ve her gün kendini günceller. YouTube sunucuyu "bot" sanarsa çerez eklenir (bkz. DEPLOY.md).
 - `MUSIC_STREAM=off` ile kapatılırsa (ya da yt-dlp yoksa) resmi gömülü YouTube oynatıcısına dönülür.
 
 Diğer ayrıntılar:

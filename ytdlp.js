@@ -94,8 +94,6 @@ function createYtDlp(opts = {}) {
   const isBot = (err) => !isAge(err) && /confirm you.{0,3}re not a bot|Sign in to confirm/i.test(errText(err));
   // "try again later" istek sınırıdır, video duruyor
   const isGone = (err) => !/try again later/i.test(errText(err)) && /Private video|unavailable|removed|does not exist|(?<!format is )not available/i.test(errText(err));
-  /** Sorun videonun kendisinde mi (gizli, silinmiş, yaş sınırlı)? Değilse resmi oynatıcıda çalışabilir. */
-  const videoFault = (err) => isAge(err) || isGone(err);
 
   // YouTube giriş isterse çereze geçilir; sonra bir süre doğrudan çerezle başlanır (her şarkıda boşa istek gitmesin)
   let cookiesFirstUntil = 0;
@@ -229,7 +227,7 @@ function createYtDlp(opts = {}) {
       .filter((x) => x && /^[A-Za-z0-9_-]{11}$/.test(x.id));
   }
 
-  return { available, info, audioUrl, explain, search, videoFault };
+  return { available, info, audioUrl, explain, search };
 }
 
 /**

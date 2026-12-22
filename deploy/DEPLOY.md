@@ -91,12 +91,9 @@ istek atar. Sunucunun dışarıya HTTPS çıkışı kapalıysa müzik yine çal�
 ## Müzik: YouTube "bot değilim" engeli (gerekirse)
 
 Müzik botu Docker imajındaki yt-dlp ile çalışır; ek ayar gerekmez. YouTube bazen sunucu IP'lerine
-"bot olmadığını doğrula" engeli koyar. O zaman şarkı kendiliğinden resmi YouTube oynatıcısıyla, herkesin kendi
-tarayıcısında çalar (küçük video görünür, reklam çıkabilir, gömmeye kapalı şarkılar açılmaz). Bir şey yapmanız gerekmez.
-
-Ne sıklıkla olduğunu görmek için: `sudo docker logs riftvoice 2>&1 | grep yt-dlp | tail -30`
-
-Çok sık oluyorsa isteğe bağlı olarak çerez eklenebilir. Çerez sadece YouTube giriş istediğinde kullanılır:
+"bot olmadığını doğrula" engeli koyar. Olursa sohbette **"YouTube sunucuyu bot sandı"** yazar. Çözüm çerez
+eklemektir; uygulama çerezi sadece YouTube giriş istediğinde kullanır. Ne sıklıkla olduğunu görmek için:
+`sudo docker logs riftvoice 2>&1 | grep yt-dlp | tail -30`
 
 **Ayrı, boş bir Google hesabı açın; ana hesabınızı kullanmayın.** yt-dlp ile kullanılan hesap geçici ya da kalıcı
 olarak yasaklanabilir. Çerez dosyası o hesaba giriş yetkisi verir: kimseyle paylaşmayın, depoya koymayın.
@@ -118,8 +115,8 @@ sudo install -m 600 -o 1000 -g 1000 /tmp/youtube-cookies.txt /opt/voice-chat/dat
 rm /tmp/youtube-cookies.txt
 ```
 
-Yeniden başlatmak gerekmez; dosya bir sonraki şarkıda kendiliğinden okunur. `sudo docker logs riftvoice` çıktısında
-"çerez dosyası kullanılıyor" görünmeli. Sohbette "YouTube çerezi geçersiz olmuş olabilir" yazarsa aynı adımlarla yenileyin.
+Yeniden başlatmak gerekmez; dosya YouTube'un giriş istediği ilk şarkıda kendiliğinden okunur. O zaman `sudo docker logs riftvoice`
+çıktısında "çerez dosyası kullanılıyor" görünür. Sohbette "YouTube çerezi geçersiz olmuş olabilir" yazarsa aynı adımlarla yenileyin.
 
 Çerezle de aynı hata sürerse YouTube sunucunun IP'sini tamamen engellemiş demektir; çerez bunu her zaman aşamaz.
 
